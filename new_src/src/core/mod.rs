@@ -1,11 +1,12 @@
 use crate::DynResult;
 use crate::core::collision_checker::{BindAddress, CollisionChecker, Protocol};
 use async_trait::async_trait;
-use std::time::Duration;
+
 use std::{
     collections::HashMap,
     io::ErrorKind,
     path::PathBuf,
+    time::Duration,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -51,6 +52,7 @@ pub trait Module: Send + Sync + 'static {
     fn config_type_name(&self) -> &str;
 
     /// Validates the provided configuration slices prior to application startup or reload.
+    /// Don't forget to store the parsed configurations within the module in this method.
     fn check_config(&self, configs: &[PathBuf]) -> ConfigValidationResult;
 
     /// Asynchronously runs and executes the module's primary lifecycle.
@@ -68,7 +70,6 @@ pub trait Module: Send + Sync + 'static {
     async fn run(
         &mut self,
         token: CancellationToken,
-        configs: Vec<PathBuf>,
         reload_rx: mpsc::Receiver<Vec<PathBuf>>,
     ) -> DynResult<()>;
 }
@@ -172,12 +173,11 @@ impl ScetyCore {
 
         for (name, mut module) in self.modules.drain() {
             let token_clone = self.cancel_token.clone();
-            let configs_for_module = self.all_configs.get(&name).cloned().unwrap_or_default();
 
             let (tx, rx) = mpsc::channel(10);
             self.reload_senders.insert(name.clone(), tx);
 
-            set.spawn(async move { module.run(token_clone, configs_for_module, rx).await });
+            set.spawn(async move { module.run(token_clone, rx).await });
             info!(module = %name, "Module started successfully.");
         }
         self.yet_running = true;

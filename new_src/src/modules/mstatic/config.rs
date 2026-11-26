@@ -5,7 +5,7 @@ use std::{
 };
 use tracing::{error, warn};
 
-use crate::core::ConfigValidationResult;
+use crate::core::{BindSpec, ConfigValidationResult, collision_checker::BindAddress};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Hash, PartialEq, Eq)]
 pub struct SslConfig {
@@ -94,7 +94,7 @@ pub fn validate_static_configs(configs: HashMap<StaticConfig, PathBuf>) -> Confi
     let mut has_errors = false;
     let mut seen_names = HashMap::new();
     let mut seen_ports = HashMap::new();
-    let mut ports = Vec::new();
+    let mut binds: Vec<BindSpec> = Vec::new();
     let mut problem_files = HashSet::new();
 
     for (idx, (config, path_config)) in configs.iter().enumerate() {
@@ -109,7 +109,12 @@ pub fn validate_static_configs(configs: HashMap<StaticConfig, PathBuf>) -> Confi
             problem_files.insert(path_config);
         }
 
+        if let Some(bind) = config.bind_addr  {
+            
+        }
+
         ports.push(config.port);
+
         if let Some(prev_idx) = seen_ports.insert(config.port, idx) {
             error!(
                 config_idx = idx,
