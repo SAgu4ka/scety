@@ -1,6 +1,7 @@
 use crate::DynResult;
 use crate::core::collision_checker::{BindAddress, CollisionChecker, Protocol};
 use async_trait::async_trait;
+use toml::Value;
 
 use std::{
     collections::HashMap,
@@ -13,7 +14,6 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
-pub mod host_router;
 pub mod scety_configs;
 pub mod collision_checker;
 
@@ -52,8 +52,10 @@ pub trait Module: Send + Sync + 'static {
     fn config_type_name(&self) -> &str;
 
     /// Validates the provided configuration slices prior to application startup or reload.
-    /// Don't forget to store the parsed configurations within the module in this method.
-    fn check_config(&self, configs: &[PathBuf]) -> ConfigValidationResult;
+    /// 
+    /// The 'just' flag determines whether the module should simply check the configurations or save them internally afterward.
+    /// If the flag is true, then just check the configurations and don't save them.
+    fn check_config(&self, configs: &[(PathBuf, Value)], just: bool) -> ConfigValidationResult;
 
     /// Asynchronously runs and executes the module's primary lifecycle.
     ///
@@ -70,18 +72,18 @@ pub trait Module: Send + Sync + 'static {
     async fn run(
         &mut self,
         token: CancellationToken,
-        reload_rx: mpsc::Receiver<Vec<PathBuf>>,
+        reload_rx: mpsc::Receiver<Vec<(PathBuf, Value)>>,
     ) -> DynResult<()>;
 }
 
 pub struct ScetyCore {
     modules: HashMap<String, Box<dyn Module>>,
     checker: CollisionChecker,
-    all_configs: HashMap<String, Vec<PathBuf>>,
+    all_configs: HashMap<String, Vec<(PathBuf, Value)>>,
     yet_init: bool,
     yet_running: bool,
     cancel_token: CancellationToken,
-    reload_senders: HashMap<String, mpsc::Sender<Vec<PathBuf>>>,
+    reload_senders: HashMap<String, mpsc::Sender<Vec<(PathBuf, Value)>>>,
 }
 
 impl ScetyCore {
@@ -120,7 +122,7 @@ impl ScetyCore {
         for (name, module) in new_modules.iter() {
             let empty = Vec::new();
             let configs = all_configs.get(name).unwrap_or(&empty);
-            let result = module.check_config(configs);
+            let result = module.check_config(configs, false);
 
             if !result.success {
                 if let Some(problem_files) = result.problem_files {

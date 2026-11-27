@@ -3,6 +3,7 @@ use crate::{
     MAX_CONFIG_SIZE_BYTES,
 };
 use serde::Deserialize;
+use toml::Value;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
@@ -17,7 +18,7 @@ struct ConfigModeHeader {
     mode: Option<String>,
 }
 
-pub fn get_all_configs() -> Result<HashMap<String, Vec<PathBuf>>> {
+pub fn get_all_configs() -> Result<HashMap<String, Vec<(PathBuf, Value)>>> {
     debug!("Starting search for configuration files...");
     let services_path = Path::new(MAIN_SCETY_PATH).join("services");
 
@@ -29,7 +30,7 @@ pub fn get_all_configs() -> Result<HashMap<String, Vec<PathBuf>>> {
         )
     })?;
 
-    let mut configs: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut configs: HashMap<String, Vec<(PathBuf, Value)>> = HashMap::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
 
     for entry in WalkDir::new(&canonical_base).follow_links(ALLOW_FOLLOW_NONBASE_SYMLINK_DIR) {
@@ -146,17 +147,25 @@ pub fn get_all_configs() -> Result<HashMap<String, Vec<PathBuf>>> {
             continue;
         }
 
-        let config_header: ConfigModeHeader = match toml::from_str(&content) {
-            Ok(h) => h,
+        let value: Value = match toml::from_str(&content) {
+            Ok(v) => v,
             Err(err) => {
                 warn!(file = ?canonical_path, error = %err, "Failed to parse TOML syntax");
                 continue;
             }
         };
 
+        let config_header= match ConfigModeHeader::deserialize(value.clone()) {
+            Ok(h) => h,
+            Err(err) => {
+                warn!(file = ?canonical_path, error = %err, "Failed to extract 'mode' header");
+                continue;
+            }
+        };
+
         if let Some(mode) = config_header.mode {
             info!(file = ?canonical_path, mode = %mode, "Found configuration file");
-            configs.entry(mode).or_default().push(canonical_path);
+            configs.entry(mode).or_default().push((canonical_path, value));
         } else {
             warn!(file = ?canonical_path, "Missing 'mode' field in configuration file");
         }

@@ -5,12 +5,12 @@ use crate::{
     modules::mstatic::config::{StaticConfig, TransportProtocol, validate_static_configs},
 };
 use std::collections::HashMap;
-use std::fs::read_to_string;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use toml::Value;
 use tracing::warn;
 
 pub mod config;
@@ -113,22 +113,14 @@ impl Module for StaticModule {
         "static"
     }
 
-    fn check_config(&self, configs: &[std::path::PathBuf]) -> ConfigValidationResult {
-        let mut configs_for_check = HashMap::new();
-        for config in configs {
-            let content: StaticConfig =
-                toml::from_str(&read_to_string(config).expect("Failed to read file"))
-                    .expect("Failed parse toml file");
-            configs_for_check.insert(content, config.clone());
-        }
-        validate_static_configs(configs_for_check)
+    fn check_config(&self, configs: &[(PathBuf, Value)], just: bool) -> ConfigValidationResult {
+        validate_static_configs(configs, just)
     }
 
     fn run<'life0, 'async_trait>(
         &'life0 mut self,
         token: CancellationToken,
-        configs: Vec<PathBuf>,
-        reload_rx: tokio::sync::mpsc::Receiver<Vec<PathBuf>>,
+        reload_rx: tokio::sync::mpsc::Receiver<Vec<(PathBuf, Value)>>,
     ) -> ::core::pin::Pin<
         Box<
             dyn ::core::future::Future<Output = DynResult<()>>
@@ -141,7 +133,6 @@ impl Module for StaticModule {
         Self: 'async_trait,
     {
         todo!();
-        // self.prestart(configs).await;
         // self.start(token).await;
     }
 }
