@@ -100,7 +100,7 @@ impl StaticModuleInner {
         }
     }
 
-    fn load_tls_acceptor(&self, ssl: &SslConfig) -> Option<TlsAcceptor> {
+    pub(super) fn load_tls_acceptor(&self, ssl: &SslConfig) -> Option<TlsAcceptor> {
         if ssl.acme.unwrap_or(false) {
             return None;
         }

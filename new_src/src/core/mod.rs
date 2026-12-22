@@ -16,6 +16,8 @@ use tracing::{error, info, warn};
 
 pub mod scety_configs;
 pub mod collision_checker;
+#[path = "../../../src/core/host_router.rs"]
+pub mod host_router;
 
 /// A single network binding a module intends to perform.
 ///

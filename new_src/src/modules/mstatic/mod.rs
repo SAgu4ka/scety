@@ -1,17 +1,17 @@
-use crate::modules::mstatic::read_configs::read_files;
 use crate::{
     DynResult,
-    core::{ConfigValidationResult, Module},
+    core::{ConfigValidationResult, Module, collision_checker::Protocol},
     modules::mstatic::config::{StaticConfig, TransportProtocol, validate_static_configs},
 };
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use toml::Value;
-use tracing::warn;
+use tracing::{error, warn};
 
 pub mod config;
 pub mod listeners;
@@ -19,16 +19,16 @@ pub mod read_configs;
 
 pub struct StaticModule {
     inner: Arc<StaticModuleInner>,
-    configs: Vec<StaticConfig>,
+    configs: Mutex<Vec<StaticConfig>>,
 }
 
 pub struct StaticModuleInner {
-    ip: IpAddr
+    ip: IpAddr,
 }
 
 impl StaticModuleInner {
     pub fn new(ip: IpAddr) -> Self {
-        Self {ip}
+        Self { ip }
     }
 
     pub async fn start_port(
@@ -56,17 +56,17 @@ impl StaticModuleInner {
                     http_version,
                     files,
                 } => {
-                    todo!();
-                    self.start_tcp_port(port, ssl, files, http_version, token);
+                    self.start_tcp_port(port, &configs[0].host, ssl, files, http_version, token)
+                        .await;
                     return;
                 }
             }
         } else {
-            todo!()
+            self.start_tcp_listener(port, configs, token).await;
         }
     }
 
-    pub fn get_ip (&self) -> IpAddr {
+    pub fn get_ip(&self) -> IpAddr {
         self.ip
     }
 }
@@ -75,64 +75,135 @@ impl StaticModule {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(StaticModuleInner::new([0, 0, 0, 0].into())),
-            configs: Vec::new(),
+            configs: Mutex::new(Vec::new()),
         }
     }
 
-    async fn prestart(&mut self, paths: Vec<PathBuf>) {
-        let contents = read_files(paths).unwrap();
-        for content in contents {
-            self.configs
-                .push(toml::from_slice(&content).expect("Failed parse toml file"));
-        }
-    }
-
-    async fn start(&self, token: CancellationToken) {
-        if self.configs.is_empty() {
+    fn start(&self, token: CancellationToken) -> JoinSet<()> {
+        let configs = match self.configs.lock() {
+            Ok(configs) => configs.clone(),
+            Err(error) => {
+                error!(%error, "Static configuration lock is poisoned");
+                return JoinSet::new();
+            }
+        };
+        if configs.is_empty() {
             warn!("No valid static configurations remain after validation");
-            token.cancelled().await;
-            return;
+            return JoinSet::new();
         }
-        let mut by_port: HashMap<u16, Vec<StaticConfig>> = HashMap::new();
-        for config in &self.configs {
-            by_port.entry(config.port).or_default().push(config.clone());
+        let mut by_bind: HashMap<(IpAddr, u16, Protocol), Vec<StaticConfig>> = HashMap::new();
+        for config in configs {
+            let ip = config.bind_addr.unwrap_or_else(|| self.inner.get_ip());
+            let protocol = match &config.mode {
+                TransportProtocol::Tcp { .. } | TransportProtocol::RawTcp { .. } => Protocol::Tcp,
+                TransportProtocol::Http3 { .. } | TransportProtocol::RawUdp { .. } => Protocol::Udp,
+            };
+            by_bind
+                .entry((ip, config.port, protocol))
+                .or_default()
+                .push(config);
         }
 
         let mut listeners = JoinSet::new();
-        for (port, configs) in by_port {
+        for ((ip, port, _), configs) in by_bind {
             let listener_token = token.child_token();
-            let inner = Arc::clone(&self.inner);
+            let inner = Arc::new(StaticModuleInner::new(ip));
             listeners.spawn(async move { inner.start_port(port, configs, listener_token).await });
         }
-        while listeners.join_next().await.is_some() {}
+        listeners
     }
 }
 
+#[async_trait::async_trait]
 impl Module for StaticModule {
     fn config_type_name(&self) -> &str {
         "static"
     }
 
     fn check_config(&self, configs: &[(PathBuf, Value)], just: bool) -> ConfigValidationResult {
-        validate_static_configs(configs, just)
+        let result = validate_static_configs(configs, just);
+        if !just && result.success {
+            let parsed = configs
+                .iter()
+                .flat_map(|(_, value)| {
+                    value
+                        .get("configs")
+                        .and_then(Value::as_array)
+                        .map_or_else(|| vec![value], |entries| entries.iter().collect())
+                })
+                .map(|value| StaticConfig::deserialize(value.clone()))
+                .collect::<Result<Vec<_>, _>>();
+            match parsed {
+                Ok(parsed) => match self.configs.lock() {
+                    Ok(mut stored) => *stored = parsed,
+                    Err(error) => {
+                        error!(%error, "Failed to save static configurations");
+                        return ConfigValidationResult {
+                            success: false,
+                            binds: result.binds,
+                            problem_files: Some(
+                                configs.iter().map(|(path, _)| path.clone()).collect(),
+                            ),
+                        };
+                    }
+                },
+                Err(error) => {
+                    error!(%error, "Failed to deserialize static configurations after validation");
+                    return ConfigValidationResult {
+                        success: false,
+                        binds: result.binds,
+                        problem_files: Some(configs.iter().map(|(path, _)| path.clone()).collect()),
+                    };
+                }
+            }
+        }
+        result
     }
 
-    fn run<'life0, 'async_trait>(
-        &'life0 mut self,
+    async fn run(
+        &mut self,
         token: CancellationToken,
         reload_rx: tokio::sync::mpsc::Receiver<Vec<(PathBuf, Value)>>,
-    ) -> ::core::pin::Pin<
-        Box<
-            dyn ::core::future::Future<Output = DynResult<()>>
-                + ::core::marker::Send
-                + 'async_trait,
-        >,
-    >
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        todo!();
-        // self.start(token).await;
+    ) -> DynResult<()> {
+        let mut listeners_token = token.child_token();
+        let mut listeners = self.start(listeners_token.clone());
+        let mut reload_rx = reload_rx;
+
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => {
+                    listeners_token.cancel();
+                    while listeners.join_next().await.is_some() {}
+                    return Ok(());
+                }
+                configs = reload_rx.recv() => match configs {
+                    Some(configs) => {
+                        let result = self.check_config(&configs, false);
+                        if !result.success {
+                            if let Some(paths) = result.problem_files {
+                                for path in paths {
+                                    error!(file = ?path, "Rejected invalid static configuration during reload");
+                                }
+                            }
+                            continue;
+                        }
+                        listeners_token.cancel();
+                        while listeners.join_next().await.is_some() {}
+                        listeners_token = token.child_token();
+                        listeners = self.start(listeners_token.clone());
+                    }
+                    None => {
+                        listeners_token.cancel();
+                        while listeners.join_next().await.is_some() {}
+                        return Ok(());
+                    }
+                },
+                result = listeners.join_next(), if !listeners.is_empty() => {
+                    if let Some(Err(error)) = result {
+                        return Err(error.into());
+                    }
+                }
+            }
+        }
     }
 }

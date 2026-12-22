@@ -7,13 +7,15 @@ repository = "https://github.com/SAgu4ka/scety"
 
 [features]
 default = ["mstatic"]
-mstatic = ["dep:tokio-rustls", "dep:tokio-rustls-acme", "dep:rustls", "dep:rustls-pki-types", "quinn", "h3", "h3-quinn", "http", "bytes"]
+mstatic = ["dep:tokio-rustls", "dep:tokio-rustls-acme", "dep:rustls", "dep:rustls-pki-types", "dep:tokio-stream", "dep:futures", "quinn", "h3", "h3-quinn", "http", "bytes"]
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 tokio-rustls = { version = "0.26", optional = true }
 tokio-rustls-acme = { version = "0.9", optional = true }
+tokio-stream = { version = "0.1", features = ["net"], optional = true }
+futures = { version = "0.3", optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter"] }
 clap = { version = "4", features = ["derive"] }
